@@ -18,7 +18,8 @@ import argparse
 from urllib.parse import urlparse
 
 # Add the backend to the path
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, backend_dir)
 
 # Try to load dotenv if available
 try:

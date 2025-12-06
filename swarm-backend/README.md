@@ -241,8 +241,10 @@ The backend includes the ARIA AI Engine for generating collaboration challenges 
 
 To test sending challenge links via iMessage, use the `test_send_link.py` script:
 
+**Important**: The script must be run from the `swarm-backend` directory (or from within `tests/` subdirectory).
+
 ```bash
-# From the swarm-backend directory
+# Navigate to the swarm-backend directory
 cd swarm-backend
 
 # Run the test script (uses https://add.ngrok.app by default)
@@ -253,6 +255,10 @@ python tests/test_send_link.py --ngrok-url https://your-ngrok-url.ngrok.app
 
 # Or use environment variable
 NGROK_URL=https://add.ngrok.app python tests/test_send_link.py
+
+# Alternative: Run from tests directory (also works)
+cd tests
+python test_send_link.py --ngrok-url https://add.ngrok.app
 ```
 
 **What it does:**
@@ -262,14 +268,26 @@ NGROK_URL=https://add.ngrok.app python tests/test_send_link.py
 4. The link opens the collaboration challenge interface on mobile
 
 **Prerequisites:**
-- Backend server running on `localhost:8000` (or accessible via ngrok at `https://hi.ngrok.app`)
-- Frontend accessible via ngrok URL (default: `https://add.ngrok.app`)
-- Series API credentials configured in `.env`:
-  - `SERIES_API_KEY` - Your Series API key
-  - `SERIES_SENDER_PHONE` - Your assigned sender phone number
-- Profiles loaded in `data/profiles.json`:
-  - Your profile at `+13477919004` (Alex Lazarev)
-  - Match profile at `+15551234567` (Alice Chen)
+1. **Backend server must be running**:
+   ```bash
+   # In one terminal, start the backend
+   cd swarm-backend
+   uvicorn src.api.webhook_server:app --reload
+   ```
+   - Server should be on `localhost:8000` (or accessible via ngrok at `https://hi.ngrok.app`)
+
+2. **Frontend accessible via ngrok URL** (default: `https://add.ngrok.app`)
+   - Make sure your ngrok tunnel is active for the frontend
+
+3. **Series API credentials** configured in `.env`:
+   ```bash
+   SERIES_API_KEY=your_api_key
+   SERIES_SENDER_PHONE=+1234567890
+   ```
+
+4. **Profiles loaded** in `data/profiles.json`:
+   - Your profile at `+13477919004` (Alex Lazarev)
+   - Match profile at `+15551234567` (Alice Chen)
 
 **Example Output:**
 ```
@@ -286,24 +304,70 @@ Testing Send Link to Our Number
 2️⃣ Creating challenge session...
    📡 Calling backend API: POST /api/aria/create-challenge-session
    🤖 Enabling AI mode: Alice Chen (match) will be controlled by AI
+   🔗 Using ngrok URL: https://add.ngrok.app
    ✅ Challenge session created!
-   Session ID: abc123-def456-...
-   Challenge URL: https://add.ngrok.app/challenge/abc123-def456-...
-   Challenge Title: Future Startup Fusion
+   Session ID: 0bfaf8e7-e958-4234-aa22-c5f6cee70f6d
+   Challenge URL: https://add.ngrok.app/challenge/0bfaf8e7-e958-4234-aa22-c5f6cee70f6d
+   Challenge Title: AI Onboarding Duo
    Time Limit: 300 seconds
 
 3️⃣ Sending challenge link via iMessage...
-   📱 Found existing chat (ID: chat-123)
-   ✅ Sent message to existing chat
+   📱 Creating new chat with +13477919004
+   ✅ Created new chat (ID: 1703100)
    ✅ Successfully sent challenge link to +13477919004 via iMessage!
 
+4️⃣ Summary:
+------------------------------------------------------------
+Session ID: 0bfaf8e7-e958-4234-aa22-c5f6cee70f6d
+Challenge URL: https://add.ngrok.app/challenge/0bfaf8e7-e958-4234-aa22-c5f6cee70f6d
+Sent to: +13477919004 (Alex Lazarev)
+Match: Alice Chen
+Challenge: AI Onboarding Duo
+------------------------------------------------------------
+============================================================
 ✅ Test Complete! Check your iMessage!
+============================================================
 ```
 
 **Troubleshooting:**
-- If you get a timeout error, make sure the backend is running and accessible
-- If the ngrok URL doesn't work, verify both frontend and backend ngrok tunnels are active
-- If Series API fails, check your `SERIES_API_KEY` and `SERIES_SENDER_PHONE` in `.env`
+
+| Error | Solution |
+|-------|----------|
+| `ModuleNotFoundError: No module named 'src'` | Make sure you're running from `swarm-backend/` directory, not from the repo root |
+| `❌ Our profile not found: +13477919004` | Check that `data/profiles.json` contains your profile with the correct phone number |
+| `httpx.ReadTimeout` or connection timeout | Ensure backend server is running on `localhost:8000` (or ngrok URL is correct) |
+| `ERR_BLOCKED_BY_CLIENT` or `Failed to fetch` | Verify CORS settings in `webhook_server.py` include your ngrok domain |
+| Series API errors | Check `SERIES_API_KEY` and `SERIES_SENDER_PHONE` in `.env` file |
+| Ngrok URL not working | Verify both frontend and backend ngrok tunnels are active and URLs match |
+
+### Testing "Yes" Response Flow
+
+To test what happens when a user responds "Yes" to a pending match, use the `test_yes_response.py` script:
+
+```bash
+# From the swarm-backend directory
+cd swarm-backend
+
+# Run the test script
+python tests/test_yes_response.py
+
+# Or from the tests directory
+cd tests
+python test_yes_response.py
+```
+
+**What it does:**
+1. Loads profiles from `data/profiles.json`
+2. Simulates a pending match between two profiles
+3. Simulates the user sending "Yes" to accept the match
+4. Generates a collaboration challenge directly (without FastAPI)
+5. Shows what would happen in the full flow
+
+**Note**: This script does NOT actually send messages through Series - it's a simulation for testing the challenge generation logic.
+
+**Prerequisites:**
+- Profiles loaded in `data/profiles.json`
+- OpenAI API key configured in `.env` (for challenge generation)
 
 ### ARIA API Endpoints
 
