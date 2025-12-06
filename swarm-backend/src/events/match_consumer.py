@@ -217,7 +217,10 @@ class MatchKafkaConsumer:
     def __init__(self):
         """Initialize the match consumer (uses same topic as Series consumer)."""
         self.topic = settings.SERIES_KAFKA_TOPIC
-        self.consumer_group = settings.SERIES_KAFKA_CONSUMER_GROUP
+        # Use a separate consumer group so match worker gets its own copy of all messages
+        # This allows both main worker and match worker to process messages independently
+        base_group = settings.SERIES_KAFKA_CONSUMER_GROUP
+        self.consumer_group = f"{base_group}-match"
         # Use +13477919004 as the sender phone (your phone number)
         self.sender_phone = "+13477919004"
         self._consumer: AIOKafkaConsumer | None = None

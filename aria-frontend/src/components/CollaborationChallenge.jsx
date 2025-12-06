@@ -47,6 +47,7 @@ const CollaborationChallenge = () => {
   const [isGeneratingChallenge, setIsGeneratingChallenge] = useState(false);
   const [isSendingContactInfo, setIsSendingContactInfo] = useState(false);
   const [contactInfoSent, setContactInfoSent] = useState(false);
+  const [sessionData, setSessionData] = useState(null); // Store session data (matched_profile, requester_phone)
   
   const canvasRef = useRef(null);
   const particlesRef = useRef([]);
@@ -302,7 +303,7 @@ const CollaborationChallenge = () => {
     }
   };
 
-  // Generate challenge on mount
+  // Load session data and generate challenge on mount
   useEffect(() => {
     let mounted = true;
     let isInitialized = false;
@@ -314,9 +315,45 @@ const CollaborationChallenge = () => {
       }
       isInitialized = true;
       
-      await generateChallenge();
+      // Check if we're in a session (URL has /challenge/{session_id})
+      const pathParts = window.location.pathname.split('/challenge/');
+      const sessionId = pathParts.length > 1 ? pathParts[1] : null;
+      
+      if (sessionId) {
+        // Load session data
+        try {
+          const sessionResponse = await fetch(`${API_BASE_URL}/api/aria/challenge-session/${sessionId}`);
+          if (sessionResponse.ok) {
+            const loadedSessionData = await sessionResponse.json();
+            console.log('Loaded session data:', loadedSessionData);
+            
+            // Store session data for later use (matched_profile, requester_phone)
+            setSessionData(loadedSessionData);
+            
+            // Use challenge from session if available
+            if (loadedSessionData.challenge) {
+              setChallenge(loadedSessionData.challenge);
+              setTimeLeft(loadedSessionData.challenge.time_limit_seconds || 286);
+            } else {
+              // Fallback to generating challenge
+              await generateChallenge();
+            }
+          } else {
+            console.warn('Failed to load session, generating new challenge');
+            await generateChallenge();
+          }
+        } catch (error) {
+          console.error('Error loading session:', error);
+          // Fallback to generating challenge
+          await generateChallenge();
+        }
+      } else {
+        // No session ID, generate new challenge
+        await generateChallenge();
+      }
+      
       if (mounted) {
-        // Start animation sequence after challenge is generated
+        // Start animation sequence after challenge is generated/loaded
         startAnimationSequence();
       }
     };
@@ -500,46 +537,94 @@ const CollaborationChallenge = () => {
       return;
     }
 
-    // Get phone number from URL params, profile, or prompt as fallback
-    const urlParams = new URLSearchParams(window.location.search);
-    let requesterPhone = urlParams.get('phone') || DEFAULT_PROFILE_A.phone;
+    // Check if we're in a session (preferred method - uses session endpoint)
+    const pathParts = window.location.pathname.split('/challenge/');
+    const sessionId = pathParts.length > 1 ? pathParts[1] : null;
     
-    // If still no phone, check if we're in a session
-    if (!requesterPhone) {
-      const pathParts = window.location.pathname.split('/challenge/');
-      const sessionId = pathParts.length > 1 ? pathParts[1] : null;
-      
-      if (sessionId) {
-        try {
-          const sessionResponse = await fetch(`${API_BASE_URL}/api/aria/challenge-session/${sessionId}`);
-          if (sessionResponse.ok) {
-            const sessionData = await sessionResponse.json();
-            requesterPhone = sessionData.requester_phone;
-          }
-        } catch (error) {
-          console.error('Failed to load session:', error);
-        }
-      }
-    }
-    
-    // Final fallback: prompt for phone number
-    if (!requesterPhone) {
-      requesterPhone = prompt('Enter your phone number to receive contact info:');
-      if (!requesterPhone) {
-        return;
-      }
-    }
-
     setIsSendingContactInfo(true);
     try {
-      const response = await fetch(`${API_BASE_URL}/api/aria/send-contact-info`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          requester_phone: requesterPhone.trim(),
-          matched_profile: DEFAULT_PROFILE_B
-        })
-      });
+      let response;
+      
+      if (sessionId) {
+        // Try session endpoint first (preferred method)
+        let useFallback = false;
+        try {
+          response = await fetch(`${API_BASE_URL}/api/aria/challenge-session/${sessionId}/send-contact-info`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' }
+          });
+          
+          // If session endpoint fails (404), fall back to using stored session data or prompt
+          if (!response.ok && response.status === 404) {
+            console.warn('Session not found on backend (404), attempting fallback');
+            useFallback = true;
+          }
+        } catch (error) {
+          console.warn('Session endpoint failed, attempting fallback:', error);
+          useFallback = true;
+        }
+        
+        // Fallback: Use stored session data, or prompt for phone number
+        if (useFallback) {
+          if (sessionData && sessionData.requester_phone && sessionData.matched_profile) {
+            console.log('Using stored session data as fallback');
+            response = await fetch(`${API_BASE_URL}/api/aria/send-contact-info`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                requester_phone: sessionData.requester_phone,
+                matched_profile: sessionData.matched_profile
+              })
+            });
+          } else {
+            // No stored session data - prompt for phone number
+            console.warn('No stored session data available, prompting for phone number');
+            const urlParams = new URLSearchParams(window.location.search);
+            let requesterPhone = urlParams.get('phone');
+            
+            if (!requesterPhone) {
+              requesterPhone = prompt('Enter your phone number to receive contact info:');
+              if (!requesterPhone) {
+                setIsSendingContactInfo(false);
+                return;
+              }
+            }
+            
+            // Use default matched profile (Alice Chen) as fallback
+            response = await fetch(`${API_BASE_URL}/api/aria/send-contact-info`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                requester_phone: requesterPhone.trim(),
+                matched_profile: DEFAULT_PROFILE_B
+              })
+            });
+          }
+        }
+      } else {
+        // Fallback: Get phone number from URL params or prompt
+        const urlParams = new URLSearchParams(window.location.search);
+        let requesterPhone = urlParams.get('phone') || DEFAULT_PROFILE_A.phone;
+        
+        // Final fallback: prompt for phone number
+        if (!requesterPhone) {
+          requesterPhone = prompt('Enter your phone number to receive contact info:');
+          if (!requesterPhone) {
+            setIsSendingContactInfo(false);
+            return;
+          }
+        }
+        
+        // Use direct endpoint with phone and profile
+        response = await fetch(`${API_BASE_URL}/api/aria/send-contact-info`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            requester_phone: requesterPhone.trim(),
+            matched_profile: DEFAULT_PROFILE_B
+          })
+        });
+      }
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({ detail: response.statusText }));

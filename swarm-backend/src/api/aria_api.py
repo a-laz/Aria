@@ -8,6 +8,8 @@ Uses OpenAI (gpt-4o) to generate personalized collaboration challenges and judge
 import logging
 import json
 import uuid
+import os
+from pathlib import Path
 from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -24,8 +26,59 @@ router = APIRouter(prefix="/api/aria", tags=["aria"])
 # Initialize OpenAI client
 client = None
 
-# In-memory store for challenge sessions (in production, use a database)
+# Session storage path (similar to profile store)
+# Use absolute path based on backend directory
+_backend_dir = Path(__file__).parent.parent.parent
+SESSION_STORE_PATH = _backend_dir / "data" / "challenge_sessions.json"
+
+# In-memory store for challenge sessions (loaded from JSON on startup)
 _challenge_sessions: dict[str, dict[str, Any]] = {}
+
+
+def _load_sessions() -> None:
+    """Load challenge sessions from JSON file."""
+    SESSION_STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if SESSION_STORE_PATH.exists():
+        try:
+            content = SESSION_STORE_PATH.read_text()
+            if content.strip():
+                loaded_sessions = json.loads(content)
+                # Clear and update to ensure we have all sessions from file
+                _challenge_sessions.clear()
+                _challenge_sessions.update(loaded_sessions)
+                logger.info(f"Loaded {len(_challenge_sessions)} challenge sessions from {SESSION_STORE_PATH}")
+            else:
+                logger.info(f"Session store file is empty, starting with no sessions")
+        except json.JSONDecodeError as e:
+            logger.warning(f"Failed to parse session store JSON: {e}, starting with no sessions")
+            _challenge_sessions.clear()
+        except Exception as e:
+            logger.error(f"Failed to load sessions from JSON: {e}, starting with no sessions", exc_info=True)
+            _challenge_sessions.clear()
+    else:
+        logger.info(f"Session store file does not exist, starting with no sessions")
+
+
+def _save_sessions() -> None:
+    """Save challenge sessions to JSON file atomically."""
+    try:
+        SESSION_STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        
+        # Use atomic write: write to temp file, then rename
+        temp_path = SESSION_STORE_PATH.with_suffix('.json.tmp')
+        json_content = json.dumps(_challenge_sessions, default=str, indent=2)
+        temp_path.write_text(json_content)
+        
+        # Atomic rename (works on Unix/Mac, and Windows if target doesn't exist)
+        temp_path.replace(SESSION_STORE_PATH)
+        
+        logger.info(f"Saved {len(_challenge_sessions)} challenge sessions to {SESSION_STORE_PATH}")
+    except Exception as e:
+        logger.error(f"Failed to save sessions to JSON: {e}", exc_info=True)
+
+
+# Load sessions on module import
+_load_sessions()
 
 def get_openai_client():
     """Get or create OpenAI client."""
@@ -457,10 +510,21 @@ async def create_challenge_session(request: CreateChallengeSessionRequest) -> di
             "ai_participant": request.ai_participant
         }
         
-        # Build frontend URL
-        frontend_url = f"http://localhost:5173/challenge/{session_id}"
+        # Save to JSON file
+        _save_sessions()
+        
+        # Build frontend URL - use environment variable if set, otherwise default to localhost
+        # Check FRONTEND_URL first, then NGROK_URL (for compatibility with test scripts), then default
+        frontend_base = os.getenv("FRONTEND_URL") or os.getenv("NGROK_URL") or "http://localhost:5173"
+        # Remove trailing slash if present
+        frontend_base = frontend_base.rstrip('/')
+        frontend_url = f"{frontend_base}/challenge/{session_id}"
         
         logger.info(f"Created challenge session: {session_id}")
+        logger.info(f"   Frontend URL: {frontend_url}")
+        logger.info(f"   Total sessions stored: {len(_challenge_sessions)}")
+        logger.info(f"   Stored session IDs: {list(_challenge_sessions.keys())}")
+        logger.info(f"   Saved to: {SESSION_STORE_PATH}")
         
         return {
             "session_id": session_id,
@@ -481,20 +545,35 @@ async def get_challenge_session(session_id: str) -> dict[str, Any]:
     """
     Get a challenge session by ID.
     
+    If session is not found in memory, reload from JSON file (in case it was created by another process).
+    
     Args:
         session_id: Session ID
         
     Returns:
         Challenge session data
     """
+    logger.info(f"Getting session: {session_id}")
+    logger.info(f"Total sessions in memory: {len(_challenge_sessions)}")
+    logger.info(f"Session IDs: {list(_challenge_sessions.keys())}")
+    
     session = _challenge_sessions.get(session_id)
     
     if not session:
+        # Session not in memory - reload from JSON file (might have been created by match worker)
+        logger.info(f"Session {session_id} not in memory, reloading from JSON file...")
+        _load_sessions()
+        logger.info(f"After reload: {len(_challenge_sessions)} sessions in memory")
+        session = _challenge_sessions.get(session_id)
+    
+    if not session:
+        logger.error(f"Session {session_id} not found in {len(_challenge_sessions)} stored sessions")
         raise HTTPException(
             status_code=404,
             detail=f"Challenge session not found: {session_id}"
         )
     
+    logger.info(f"Found session {session_id}")
     return session
 
 
@@ -503,19 +582,35 @@ async def send_contact_info(session_id: str) -> dict[str, Any]:
     """
     Send the matched profile's contact info to the requester via iMessage.
     
+    If session is not found in memory, reload from JSON file (in case it was created by another process).
+    
     Args:
         session_id: Session ID
         
     Returns:
         Success message
     """
+    logger.info(f"Looking up session: {session_id}")
+    logger.info(f"Total sessions in memory: {len(_challenge_sessions)}")
+    logger.info(f"Session IDs: {list(_challenge_sessions.keys())}")
+    
     session = _challenge_sessions.get(session_id)
     
     if not session:
+        # Session not in memory - reload from JSON file (might have been created by match worker)
+        logger.info(f"Session {session_id} not in memory, reloading from JSON file...")
+        _load_sessions()
+        logger.info(f"After reload: {len(_challenge_sessions)} sessions in memory")
+        session = _challenge_sessions.get(session_id)
+    
+    if not session:
+        logger.error(f"Session {session_id} not found in {len(_challenge_sessions)} stored sessions")
         raise HTTPException(
             status_code=404,
             detail=f"Challenge session not found: {session_id}"
         )
+    
+    logger.info(f"Found session {session_id} for requester: {session.get('requester_phone')}")
     
     requester_phone = session.get("requester_phone")
     matched_profile = session.get("matched_profile")
